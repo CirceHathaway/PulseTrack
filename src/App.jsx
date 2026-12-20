@@ -23,20 +23,19 @@ import {
   syncAllWithCloud,
   uploadSongToCloud,
 } from './utils/cloudSync';
-import { makeId } from './utils/textUtils';
+import { formatBytes, makeId } from './utils/textUtils';
 import { SidebarNav } from './components/SidebarNav';
 import { SetlistModal } from './components/SetlistModal';
 import { AddToSetlistModal } from './components/AddToSetlistModal';
 import { ToastNotice } from './components/ToastNotice';
 import { IosInstallModal } from './components/IosInstallModal';
+import { BackupResultModal } from './components/BackupResultModal';
 import { LobbyView } from './views/LobbyView';
 import { CreatorView } from './views/CreatorView';
 import { SongsListView } from './views/SongsListView';
 import { SetlistsView } from './views/SetlistsView';
 import { PlayerView } from './views/PlayerView';
 import { SyncView } from './views/SyncView';
-import { formatBytes, makeId } from './utils/textUtils';
-import { BackupResultModal } from './components/BackupResultModal';
 
 export default function App() {
   const [songs, setSongs] = useState(() => loadJSON(STORAGE_KEYS.SONGS, []));
@@ -52,7 +51,6 @@ export default function App() {
     const safeView =
       saved?.activeView && saved.activeView !== 'gestures' ? saved.activeView : 'lobby';
     return {
-      activeView: 'lobby',
       activeSongId: null,
       activeSetlistId: null,
       playbackPosition: 0,
