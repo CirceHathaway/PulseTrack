@@ -56,7 +56,7 @@ export function SyncView({
         <div>
           <h1>Nube y Respaldo</h1>
           <small className="muted">
-            Metadatos en Firestore (liviano) · Audios y MIDI por archivo `.zip`
+            Audios y MIDI por archivo .zip · Metadatos livianos en Firestore
           </small>
         </div>
         <span className={`pill ${isOnline ? 'audio' : 'warn-pill'}`}>
@@ -119,7 +119,63 @@ export function SyncView({
         </div>
       </div>
 
-      {/* 2) Metadatos en la Nube (Auth + Firestore) */}
+      {/* 2) Respaldo portátil .zip */}
+      <div className="panel">
+        <h2>Audios y notas MIDI (.zip)</h2>
+        <p className="muted">
+          Los archivos de audio y las pistas MIDI no se suben a Firestore. Exportalos en un .zip y
+          cargalos manualmente en cada dispositivo donde quieras reproducirlos.
+        </p>
+
+        <div className="backup-grid">
+          <div className="backup-card">
+            <strong>Exportar biblioteca completa</strong>
+            <small className="muted">
+              Empaqueta metadatos, notas MIDI, listas y todos los audios locales en un único archivo.
+            </small>
+            <button
+              className="btn-primary"
+              onClick={onExportAllZip}
+              disabled={cloudBusy || songs.length === 0}
+            >
+              Exportar todo (.zip)
+            </button>
+          </div>
+
+          <div className="backup-card">
+            <strong>Importar respaldo (.zip)</strong>
+            <div className="inline-input wrap">
+              <select
+                value={importMode}
+                onChange={(e) => setImportMode(e.target.value)}
+                aria-label="Modo de importación"
+              >
+                <option value="merge">Fusionar (conserva datos nuevos)</option>
+                <option value="replace">Reemplazar toda la biblioteca</option>
+              </select>
+              <button
+                className="btn-outline"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={cloudBusy}
+              >
+                Elegir archivo .zip
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".zip,application/zip"
+              hidden
+              onChange={(e) => {
+                handleFileSelected(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 3) Metadatos en la Nube (Auth + Firestore) */}
       <div className="panel">
         <div className="panel-head-row">
           <div>
@@ -233,62 +289,6 @@ export function SyncView({
             </label>
           </div>
         )}
-      </div>
-
-      {/* 3) Respaldo portátil .zip */}
-      <div className="panel">
-        <h2>Audios y notas MIDI (`.zip`)</h2>
-        <p className="muted">
-          Los archivos de audio y las pistas MIDI no se suben a Firestore. Exportalos en un `.zip` y
-          cargalos manualmente en cada dispositivo donde quieras reproducirlos.
-        </p>
-
-        <div className="backup-grid">
-          <div className="backup-card">
-            <strong>Exportar biblioteca completa</strong>
-            <small className="muted">
-              Empaqueta metadatos, notas MIDI, listas y todos los audios locales en un único archivo.
-            </small>
-            <button
-              className="btn-primary"
-              onClick={onExportAllZip}
-              disabled={cloudBusy || songs.length === 0}
-            >
-              Exportar todo (.zip)
-            </button>
-          </div>
-
-          <div className="backup-card">
-            <strong>Importar respaldo (.zip)</strong>
-            <div className="inline-input wrap">
-              <select
-                value={importMode}
-                onChange={(e) => setImportMode(e.target.value)}
-                aria-label="Modo de importación"
-              >
-                <option value="merge">Fusionar (conserva datos nuevos)</option>
-                <option value="replace">Reemplazar toda la biblioteca</option>
-              </select>
-              <button
-                className="btn-outline"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={cloudBusy}
-              >
-                Elegir archivo .zip
-              </button>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".zip,application/zip"
-              hidden
-              onChange={(e) => {
-                handleFileSelected(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </div>
-        </div>
       </div>
 
       <ConfirmModal

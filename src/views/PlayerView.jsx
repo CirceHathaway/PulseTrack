@@ -15,7 +15,6 @@ export function PlayerView({
   onEditSong,
   onUpdateSongMeta,
   onSelectSong,
-  onLogGesture,
 }) {
   const [presetMsg, setPresetMsg] = useState('');
 
@@ -25,24 +24,19 @@ export function PlayerView({
       if (e.code === 'Space') {
         e.preventDefault();
         engine.togglePlay();
-        onLogGesture?.('virtual', 'Tecla Espacio', 'Play / Pausa');
       } else if (e.code === 'ArrowRight') {
         engine.seek(engine.currentTime + 5);
-        onLogGesture?.('virtual', 'Flecha derecha', 'Adelantar +5s');
       } else if (e.code === 'ArrowLeft') {
         engine.seek(engine.currentTime - 5);
-        onLogGesture?.('virtual', 'Flecha izquierda', 'Retroceder -5s');
       } else if (e.key.toLowerCase() === 'l') {
         engine.setLoopEnabled((v) => !v);
-        onLogGesture?.('virtual', 'Tecla L', 'Alternar Loop A-B');
       } else if (e.key.toLowerCase() === 'c') {
         engine.setClickEnabled((v) => !v);
-        onLogGesture?.('virtual', 'Tecla C', 'Alternar metrónomo');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [engine, onLogGesture]);
+  }, [engine]);
 
   const anySolo = useMemo(() => engine.tracks.some((t) => t.solo), [engine.tracks]);
   const realKey = getTransposedKey(song?.musicalKey, engine.transpose);
@@ -100,16 +94,8 @@ export function PlayerView({
   return (
     <section className="view-stack">
       <div className="player-header panel">
-        <div className="player-title-row">
+        <div className="player-header-actions">
           <button className="btn-ghost sm" onClick={onBack}>← Volver</button>
-          <div className="player-title-info">
-            <h1>{song.title}</h1>
-            <small>
-              {song.artist || 'Sin artista'} · Tono: <strong>{realKey}</strong>
-              {engine.transpose !== 0 && ` (orig. ${song.musicalKey})`}
-              {song.capo > 0 && ` · Capo ${song.capo}`} · {engine.bpm} BPM · {engine.timeSignature}
-            </small>
-          </div>
           <div className="song-row-actions">
             <button
               className={`btn-outline sm ${engine.wakeLockActive ? 'active-chip' : ''}`}
@@ -118,10 +104,19 @@ export function PlayerView({
               {engine.wakeLockActive ? 'Pantalla fija' : 'Mantener pantalla'}
             </button>
             <button className="btn-outline sm" onClick={onToggleMixerLayout}>
-              {mixerLayout === 'horizontal' ? 'Vista consola' : 'Vista filas'}
+              {mixerLayout === 'horizontal' ? 'Consola' : 'Filas'}
             </button>
             <button className="btn-outline sm" onClick={() => onEditSong(song.id)}>Editar</button>
           </div>
+        </div>
+
+        <div className="player-title-info">
+          <h1>{song.title}</h1>
+          <small>
+            {song.artist || 'Sin artista'} · Tono: <strong>{realKey}</strong>
+            {engine.transpose !== 0 && ` (orig. ${song.musicalKey})`}
+            {song.capo > 0 && ` · Capo ${song.capo}`} · {engine.bpm} BPM · {engine.timeSignature}
+          </small>
         </div>
 
         {activeSetlist && (
@@ -160,11 +155,11 @@ export function PlayerView({
 
         <div className="transport-main-row">
           <div className="transport-btns">
-            <button className="btn-ghost" onClick={() => engine.seek(0)}>⏮</button>
+            <button className="btn-ghost" onClick={() => engine.seek(0)} aria-label="Ir al inicio">⏮</button>
             <button className={`btn-play-main ${engine.isPlaying ? 'playing' : ''}`} onClick={engine.togglePlay}>
               {engine.isPlaying || engine.isCountingIn ? '⏸ Pausa' : '▶ Play'}
             </button>
-            <button className="btn-ghost" onClick={engine.stop}>⏹ Stop</button>
+            <button className="btn-ghost" onClick={engine.stop} aria-label="Detener">⏹</button>
             <button
               className="btn-outline"
               onClick={() => engine.startWithOptionalCountIn(engine.currentTime, true)}
@@ -251,27 +246,29 @@ export function PlayerView({
             </div>
           </div>
 
-          <div className="beat-leds" aria-label={`Pulso actual ${activeBeat} de ${engine.beatsPerBar}`}>
-            {Array.from({ length: engine.beatsPerBar }, (_, i) => {
-              const num = i + 1;
-              const isActive = (engine.isPlaying || engine.isCountingIn) && activeBeat === num;
-              return (
-                <span
-                  key={num}
-                  className={`beat-dot ${num === 1 ? 'accent' : ''} ${isActive ? 'lit' : ''}`}
-                >
-                  {num}
-                </span>
-              );
-            })}
-          </div>
+          <div className="click-head-right">
+            <div className="beat-leds" aria-label={`Pulso actual ${activeBeat} de ${engine.beatsPerBar}`}>
+              {Array.from({ length: engine.beatsPerBar }, (_, i) => {
+                const num = i + 1;
+                const isActive = (engine.isPlaying || engine.isCountingIn) && activeBeat === num;
+                return (
+                  <span
+                    key={num}
+                    className={`beat-dot ${num === 1 ? 'accent' : ''} ${isActive ? 'lit' : ''}`}
+                  >
+                    {num}
+                  </span>
+                );
+              })}
+            </div>
 
-          <button
-            className={`btn-outline sm ${engine.clickEnabled ? 'active-click' : ''}`}
-            onClick={() => engine.setClickEnabled((v) => !v)}
-          >
-            {engine.clickEnabled ? 'ON' : 'OFF'}
-          </button>
+            <button
+              className={`btn-outline sm ${engine.clickEnabled ? 'active-click' : ''}`}
+              onClick={() => engine.setClickEnabled((v) => !v)}
+            >
+              {engine.clickEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
         </div>
 
         <div className="click-sync-row">
@@ -299,7 +296,7 @@ export function PlayerView({
           </select>
 
           <button
-            className="btn-outline sm"
+            className="btn-outline sm align-btn"
             onClick={handleAlignDownbeat}
             title="Convierte el instante actual de la pista en el Tiempo 1 del compás"
           >
@@ -357,7 +354,7 @@ export function PlayerView({
       </div>
 
       <div className="panel preset-strip">
-        <span className="muted">Presets rápidos:</span>
+        <span className="muted">Presets:</span>
         {MIX_PRESETS.map((p) => (
           <button key={p.id} className="btn-outline sm" onClick={() => runPreset(p.id, p.label)}>
             {p.label}

@@ -4,13 +4,14 @@ import { formatTime, matchesQuery, sortSongsAlpha } from '../utils/textUtils';
 export function LobbyView({
   songs,
   setlists,
-  gestureCount,
   lastSong,
   lastPosition,
   isOnline,
   cloudUser,
   storagePersisted,
   offlineSummary,
+  canShowInstall,
+  onInstallApp,
   onCreate,
   onOpenSetlistModal,
   onViewSongs,
@@ -70,7 +71,10 @@ export function LobbyView({
     );
   }, [songs, search]);
 
-  const totalTracks = useMemo(() => songs.reduce((acc, s) => acc + (s.tracks?.length || 0), 0), [songs]);
+  const totalTracks = useMemo(
+    () => songs.reduce((acc, s) => acc + (s.tracks?.length || 0), 0),
+    [songs]
+  );
 
   return (
     <section className="view-stack">
@@ -85,11 +89,16 @@ export function LobbyView({
           </p>
 
           <div className="hero-actions">
+            {canShowInstall && (
+              <button className="btn-primary lg install-cta" onClick={onInstallApp}>
+                ↓ Instalar app
+              </button>
+            )}
             <button className="btn-primary lg" onClick={onCreate}>+ Crear</button>
             <button className="btn-outline lg" onClick={onOpenSetlistModal}>Armar lista</button>
-            <button className="btn-ghost lg" onClick={onViewSongs}>Ver canciones</button>
-            <button className="btn-ghost lg" onClick={onViewSetlists}>Ver listas</button>
-            <button className="btn-outline lg" onClick={onOpenSync}>☁ Nube / Backup</button>
+            <button className="btn-ghost lg" onClick={onViewSongs}>Canciones</button>
+            <button className="btn-ghost lg" onClick={onViewSetlists}>Listas</button>
+            <button className="btn-outline lg" onClick={onOpenSync}>Nube / Backup</button>
           </div>
         </div>
       </div>
@@ -129,7 +138,12 @@ export function LobbyView({
         <div className="stat-card"><strong>{songs.length}</strong><span>Canciones</span></div>
         <div className="stat-card"><strong>{totalTracks}</strong><span>Pistas cargadas</span></div>
         <div className="stat-card"><strong>{setlists.length}</strong><span>Listas armadas</span></div>
-        <div className="stat-card"><strong>{gestureCount}</strong><span>Gestos registrados</span></div>
+        <div className="stat-card">
+          <strong className={offlineSummary?.pendingCount > 0 ? 'amber-text' : 'ok-text'}>
+            {offlineSummary?.readyCount ?? 0} / {songs.length}
+          </strong>
+          <span>Listas offline</span>
+        </div>
       </div>
 
       <section className="panel">
@@ -157,7 +171,7 @@ export function LobbyView({
                 <div className="song-row-main">
                   <strong>{song.title}</strong>
                   <small>
-                    {song.artist || 'Sin artista'} · {song.tracks.length} pistas · {formatTime(song.duration)}
+                    {song.artist || 'Sin artista'} · {(song.tracks || []).length} pistas · {formatTime(song.duration)}
                   </small>
                 </div>
                 <div className="song-row-badges">

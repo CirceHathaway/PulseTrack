@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_DRAFT, STORAGE_KEYS } from './constants/studioConstants';
 import { isFirebaseConfigured } from './config/firebase';
-import { useGestureLogger } from './hooks/useGestureLogger';
 import { useMultitrackEngine } from './hooks/useMultitrackEngine';
 import { useInstallPrompt } from './hooks/useInstallPrompt';
 import {
@@ -35,8 +34,9 @@ import { CreatorView } from './views/CreatorView';
 import { SongsListView } from './views/SongsListView';
 import { SetlistsView } from './views/SetlistsView';
 import { PlayerView } from './views/PlayerView';
-import { GesturesView } from './views/GesturesView';
 import { SyncView } from './views/SyncView';
+import { formatBytes, makeId } from './utils/textUtils';
+import { BackupResultModal } from './components/BackupResultModal';
 
 export default function App() {
   const [songs, setSongs] = useState(() => loadJSON(STORAGE_KEYS.SONGS, []));
@@ -47,21 +47,34 @@ export default function App() {
     autoSync: true,
     ...loadJSON(STORAGE_KEYS.CLOUD, {}),
   }));
-  const [session, setSession] = useState(() => ({
-    activeView: 'lobby',
-    activeSongId: null,
-    activeSetlistId: null,
-    playbackPosition: 0,
-    themeMode: 'night',
-    mixerLayout: 'horizontal',
-    ...loadJSON(STORAGE_KEYS.SESSION, {}),
-  }));
+  const [session, setSession] = useState(() => {
+    const saved = loadJSON(STORAGE_KEYS.SESSION, {});
+    const safeView =
+      saved?.activeView && saved.activeView !== 'gestures' ? saved.activeView : 'lobby';
+    return {
+      activeView: 'lobby',
+      activeSongId: null,
+      activeSetlistId: null,
+      playbackPosition: 0,
+      themeMode: 'night',
+      mixerLayout: 'horizontal',
+      ...saved,
+      activeView: safeView,
+    };
+  });
 
+  const [backupNotice, setBackupNotice] = useState(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [cloudUser, setCloudUser] = useState(null);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudProgress, setCloudProgress] = useState({ label: '', percent: 0 });
-  const [storageInfo, setStorageInfo] = useState({ supported: false, persisted: false, usage: 0, quota: 0, percent: 0 });
+  const [storageInfo, setStorageInfo] = useState({
+    supported: false,
+    persisted: false,
+    usage: 0,
+    quota: 0,
+    percent: 0,
+  });
   const [offlineStatusMap, setOfflineStatusMap] = useState({});
 
   const [setlistModalOpen, setSetlistModalOpen] = useState(false);
@@ -74,6 +87,7 @@ export default function App() {
   const autoSyncRanRef = useRef(false);
   const songsRef = useRef(songs);
   const setlistsRef = useRef(setlists);
+  const backHandlerRef = useRef(null);
 
   const install = useInstallPrompt();
 
@@ -179,29 +193,34 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const handlePhysicalBack = useCallback(() => {
-    if (iosInstallOpen) {
-      setIosInstallOpen(false);
-      return;
-    }
-    if (quickAddSong) {
-      setQuickAddSong(null);
-      return;
-    }
-    if (setlistModalOpen) {
-      setSetlistModalOpen(false);
-      return;
-    }
-    if (session.activeView !== 'lobby') {
-      engine.pause();
-      setSession((prev) => ({ ...prev, activeView: 'lobby' }));
-    }
-  }, [engine, iosInstallOpen, quickAddSong, session.activeView, setlistModalOpen]);
+  // Mantiene soporte para el botón/gesto Atrás del celular sin registrar gestos
+  useEffect(() => {
+    backHandlerRef.current = () => {
+      if (backupNotice) return;
+      if (iosInstallOpen) {
+        setIosInstallOpen(false);
+        return;
+      }
+      if (quickAddSong) {
+        setQuickAddSong(null);
+        return;
+      }
+      if (setlistModalOpen) {
+        setSetlistModalOpen(false);
+        return;
+      }
+      if (session.activeView !== 'lobby') {
+        engine.pause();
+        setSession((prev) => ({ ...prev, activeView: 'lobby' }));
+      }
+    };
+  }, [backupNotice, engine, iosInstallOpen, quickAddSong, session.activeView, setlistModalOpen]);
 
-  const gestures = useGestureLogger({
-    activeView: session.activeView,
-    onPhysicalBack: handlePhysicalBack,
-  });
+  useEffect(() => {
+    const onPopState = () => backHandlerRef.current?.();
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const activeSong = useMemo(
     () => songs.find((s) => s.id === session.activeSongId) || null,
@@ -282,11 +301,23 @@ export default function App() {
         clickSettings,
         onProgress: setCloudProgress,
       });
-      if (res.missingAudio.length) {
-        notify(`Respaldo creado (faltaron audios locales: ${res.missingAudio.join(', ')})`, 'error');
-      } else {
-        notify('Respaldo .zip descargado.');
-      }
+      const hasMissing = res.missingAudio.length > 0;
+      setBackupNotice({
+        kind: 'export',
+        variant: hasMissing ? 'warning' : 'success',
+        badge: 'Exportación completa',
+        title: hasMissing ? 'Respaldo exportado con faltantes' : '¡Respaldo .zip exportado!',
+        subtitle: hasMissing
+          ? 'Se descargó el archivo .zip, pero algunas pistas de audio no estaban en este dispositivo.'
+          : 'El archivo .zip ya se descargó y quedó listo para guardar o pasar a otro dispositivo.',
+        stats: [
+          { label: 'Canciones', value: String(songs.length) },
+          { label: 'Listas', value: String(setlists.length) },
+          { label: 'Tamaño', value: formatBytes(res.sizeBytes || 0) },
+        ],
+        missingAudio: res.missingAudio,
+        timestamp: new Date().toISOString(),
+      });
     } catch {
       notify('No se pudo generar el archivo .zip.', 'error');
     } finally {
@@ -297,8 +328,23 @@ export default function App() {
   const handleExportSingleZip = async (song) => {
     setCloudBusy(true);
     try {
-      await exportSingleSongZip({ song, onProgress: setCloudProgress });
-      notify(`"${song.title}" exportada en .zip.`);
+      const res = await exportSingleSongZip({ song, onProgress: setCloudProgress });
+      const hasMissing = res.missingAudio.length > 0;
+      setBackupNotice({
+        kind: 'export',
+        variant: hasMissing ? 'warning' : 'success',
+        badge: 'Canción exportada',
+        title: hasMissing
+          ? `"${song.title}" exportada con faltantes`
+          : `¡"${song.title}" exportada!`,
+        subtitle: 'El respaldo individual .zip ya se descargó en tu dispositivo.',
+        stats: [
+          { label: 'Pistas', value: String((song.tracks || []).length) },
+          { label: 'Tamaño', value: formatBytes(res.sizeBytes || 0) },
+        ],
+        missingAudio: res.missingAudio,
+        timestamp: new Date().toISOString(),
+      });
     } catch {
       notify('Error al exportar la canción.', 'error');
     } finally {
@@ -322,7 +368,23 @@ export default function App() {
       if (res.clickSettings) saveJSON(STORAGE_KEYS.CLICK, res.clickSettings);
       await refreshStorageInfo();
       await refreshOfflineMap(res.songs);
-      notify(`Importado: +${res.addedSongs} nuevas, ${res.updatedSongs} act., ${res.audioRestored} audios.`);
+      setBackupNotice({
+        kind: 'import',
+        variant: 'success',
+        badge: mode === 'replace' && res.scope !== 'single' ? 'Biblioteca reemplazada' : 'Importación lista',
+        title: '¡Archivo .zip importado!',
+        subtitle:
+          res.scope === 'single'
+            ? 'La canción y sus archivos locales ya quedaron cargados en este dispositivo.'
+            : 'Tus canciones, pistas locales y listas ya quedaron actualizadas para usar offline.',
+        stats: [
+          { label: 'Nuevas', value: `+${res.addedSongs}` },
+          { label: 'Actualizadas', value: String(res.updatedSongs) },
+          { label: 'Audios', value: String(res.audioRestored) },
+        ],
+        note: 'Los archivos pesados quedan guardados en IndexedDB y no consumen espacio en Firestore.',
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
       notify(err?.message || 'Error al importar el respaldo .zip.', 'error');
     } finally {
@@ -480,10 +542,12 @@ export default function App() {
         songCount={songs.length}
         setlistCount={setlists.length}
         pendingOfflineCount={offlineSummary.pendingCount}
-        hasActiveSong={Boolean(activeSong)}
         themeMode={session.themeMode}
         onToggleTheme={() =>
-          setSession((prev) => ({ ...prev, themeMode: prev.themeMode === 'night' ? 'desktop' : 'night' }))
+          setSession((prev) => ({
+            ...prev,
+            themeMode: prev.themeMode === 'night' ? 'desktop' : 'night',
+          }))
         }
         onNavigate={(view) => {
           if (view !== 'player') engine.pause();
@@ -497,7 +561,6 @@ export default function App() {
           <LobbyView
             songs={songs}
             setlists={setlists}
-            gestureCount={gestures.logs.length}
             lastSong={activeSong}
             lastPosition={session.playbackPosition}
             isOnline={isOnline}
@@ -609,18 +672,8 @@ export default function App() {
               onEditSong={handleEditSong}
               onUpdateSongMeta={handleUpdateSongMeta}
               onSelectSong={(id) => openSong(id, session.activeSetlistId)}
-              onLogGesture={gestures.logGesture}
             />
           </>
-        )}
-
-        {session.activeView === 'gestures' && (
-          <GesturesView
-            logs={gestures.logs}
-            createPadHandlers={gestures.createPadHandlers}
-            onClear={gestures.clearLogs}
-            onExport={gestures.exportLogs}
-          />
         )}
       </main>
 
@@ -642,6 +695,7 @@ export default function App() {
       />
 
       <IosInstallModal open={iosInstallOpen} onClose={() => setIosInstallOpen(false)} />
+      <BackupResultModal notice={backupNotice} onClose={() => setBackupNotice(null)} />
 
       <ToastNotice toast={toast} />
     </div>
