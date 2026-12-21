@@ -2,6 +2,17 @@ import { useRef, useState } from 'react';
 import { formatBytes } from '../utils/textUtils';
 import { ConfirmModal } from '../components/ConfirmModal';
 
+function buildPendingParts(syncPlan) {
+  const parts = [];
+  if (syncPlan?.downloadCount > 0) parts.push(`${syncPlan.downloadCount} para bajar`);
+  if (syncPlan?.uploadCount > 0) parts.push(`${syncPlan.uploadCount} para subir`);
+  if (syncPlan?.deleteCount > 0) parts.push(`${syncPlan.deleteCount} para borrar`);
+  if (syncPlan?.metaCount > 0) {
+    parts.push(`${syncPlan.metaCount} ${syncPlan.metaCount === 1 ? 'cambio de datos' : 'cambios de datos'}`);
+  }
+  return parts;
+}
+
 export function SyncView({
   songs,
   setlists,
@@ -13,6 +24,9 @@ export function SyncView({
   cloudBusy,
   cloudProgress,
   cloudMeta,
+  cloudStateLoaded,
+  syncPlan,
+  driveStatus,
   onRequestPersist,
   onToggleAutoSync,
   onSignInGoogle,
@@ -20,6 +34,9 @@ export function SyncView({
   onSignUpEmail,
   onSignOut,
   onSyncNow,
+  onChangeDriveAccount,
+  onUnlinkDrive,
+  onPickDriveZip,
   onExportAllZip,
   onImportZip,
 }) {
@@ -50,13 +67,37 @@ export function SyncView({
     ? new Date(cloudMeta.lastSyncAt).toLocaleString('es-AR')
     : 'Nunca';
 
+  const pendingParts = buildPendingParts(syncPlan);
+  const hasPending = Boolean(syncPlan?.pendingTotal > 0);
+
+  let driveHintText = '';
+  let driveHintClass = 'muted';
+  if (cloudUser) {
+    if (!driveStatus?.configured) {
+      driveHintText = 'Falta configurar VITE_GOOGLE_CLIENT_ID para habilitar Google Drive (podés sincronizar solo metadatos).';
+      driveHintClass = 'amber-text';
+    } else if (!driveStatus.linked) {
+      driveHintText = 'Al tocar Sincronizar, se vinculará tu Google Drive.';
+      driveHintClass = 'amber-text';
+    } else if (!driveStatus.tokenActive && syncPlan?.needsDriveAuth) {
+      driveHintText = `Drive vinculado (${driveStatus.email}) · Te pedirá confirmar tu cuenta de Google.`;
+      driveHintClass = 'amber-text';
+    } else if (!driveStatus.tokenActive) {
+      driveHintText = `Drive vinculado (${driveStatus.email}) · Solo te pedirá confirmar si hay archivos .zip.`;
+      driveHintClass = 'muted';
+    } else {
+      driveHintText = `Google Drive conectado (${driveStatus.email}).`;
+      driveHintClass = 'ok-text';
+    }
+  }
+
   return (
     <section className="view-stack">
       <div className="view-header">
         <div>
           <h1>Nube y Respaldo</h1>
           <small className="muted">
-            Audios y MIDI por archivo .zip · Metadatos livianos en Firestore
+            Audios y MIDI en Google Drive (.zip) · Índice y datos en Firestore
           </small>
         </div>
         <span className={`pill ${isOnline ? 'audio' : 'warn-pill'}`}>
@@ -110,7 +151,7 @@ export function SyncView({
             <strong className={offlineSummary.pendingCount > 0 ? 'amber-text' : ''}>
               {offlineSummary.pendingCount}
             </strong>
-            <span>Falta importar .zip</span>
+            <span>Sin audio local</span>
           </div>
           <div className="stat-card">
             <strong>{formatBytes(storageInfo.usage)}</strong>
@@ -119,69 +160,13 @@ export function SyncView({
         </div>
       </div>
 
-      {/* 2) Respaldo portátil .zip */}
-      <div className="panel">
-        <h2>Audios y notas MIDI (.zip)</h2>
-        <p className="muted">
-          Los archivos de audio y las pistas MIDI no se suben a Firestore. Exportalos en un .zip y
-          cargalos manualmente en cada dispositivo donde quieras reproducirlos.
-        </p>
-
-        <div className="backup-grid">
-          <div className="backup-card">
-            <strong>Exportar biblioteca completa</strong>
-            <small className="muted">
-              Empaqueta metadatos, notas MIDI, listas y todos los audios locales en un único archivo.
-            </small>
-            <button
-              className="btn-primary"
-              onClick={onExportAllZip}
-              disabled={cloudBusy || songs.length === 0}
-            >
-              Exportar todo (.zip)
-            </button>
-          </div>
-
-          <div className="backup-card">
-            <strong>Importar respaldo (.zip)</strong>
-            <div className="inline-input wrap">
-              <select
-                value={importMode}
-                onChange={(e) => setImportMode(e.target.value)}
-                aria-label="Modo de importación"
-              >
-                <option value="merge">Fusionar (conserva datos nuevos)</option>
-                <option value="replace">Reemplazar toda la biblioteca</option>
-              </select>
-              <button
-                className="btn-outline"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={cloudBusy}
-              >
-                Elegir archivo .zip
-              </button>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".zip,application/zip"
-              hidden
-              onChange={(e) => {
-                handleFileSelected(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 3) Metadatos en la Nube (Auth + Firestore) */}
+      {/* 2) Nube y Sincronización (Firestore + Google Drive) */}
       <div className="panel">
         <div className="panel-head-row">
           <div>
-            <h2>Metadatos en la nube (Firestore)</h2>
+            <h2>Sincronización en la nube</h2>
             <small className="muted">
-              Solo texto y ajustes (títulos, tonos, capo, BPM, metrónomo, notas y listas) · Última sync: {lastSyncLabel}
+              Última sync: {lastSyncLabel} · Modo espejo (los borrados van a la papelera de Drive por 30 días)
             </small>
           </div>
         </div>
@@ -193,17 +178,14 @@ export function SyncView({
               <strong> Local + Respaldo .zip + storage.persist()</strong> ya funciona completo.
             </p>
             <small className="muted">
-              Definí <code>VITE_FIREBASE_API_KEY</code>, <code>VITE_FIREBASE_AUTH_DOMAIN</code>,{' '}
-              <code>VITE_FIREBASE_PROJECT_ID</code> y <code>VITE_FIREBASE_APP_ID</code> en tu <code>.env</code> y
-              en Netlify. No necesitás <code>STORAGE_BUCKET</code>.
+              Definí las variables de Firebase y Google Drive en tu <code>.env</code> y en Netlify.
             </small>
           </div>
         ) : !cloudUser ? (
           <div className="cloud-auth-grid">
             <div className="auth-col">
               <p className="muted">
-                Iniciá sesión para mantener sincronizados los datos de tus canciones y listas entre PC y
-                celular sin ocupar espacio con audios.
+                Iniciá sesión para detectar cambios en tiempo real y habilitar el botón de sincronización con Google Drive.
               </p>
               <button
                 className="btn-primary lg"
@@ -261,12 +243,27 @@ export function SyncView({
               <div>
                 <strong>Sesión activa: {cloudUser.email}</strong>
                 <small className="muted block">
-                  {songs.length} canciones · {setlists.length} listas · 0 audios subidos a Firestore
+                  {songs.length} canciones · {setlists.length} listas
                 </small>
               </div>
               <button className="btn-ghost sm" onClick={onSignOut} disabled={cloudBusy}>
                 Cerrar sesión
               </button>
+            </div>
+
+            <div className={`sync-available-box ${!isOnline ? 'is-offline' : hasPending ? 'is-pending' : cloudStateLoaded ? 'is-ok' : ''}`}>
+              {!isOnline ? (
+                <span>Sin conexión. Seguís tocando 100 % offline; al volver internet vas a ver si hay cambios.</span>
+              ) : !cloudStateLoaded ? (
+                <span>Verificando cambios disponibles en la nube...</span>
+              ) : hasPending ? (
+                <>
+                  <strong>Sincronización disponible</strong>
+                  <span>{pendingParts.join(' · ')}</span>
+                </>
+              ) : (
+                <strong>Todo sincronizado entre tus dispositivos</strong>
+              )}
             </div>
 
             <div className="cloud-actions-row">
@@ -275,9 +272,53 @@ export function SyncView({
                 onClick={onSyncNow}
                 disabled={cloudBusy || !isOnline}
               >
-                ↻ Sincronizar metadatos
+                {hasPending ? `↻ Sincronizar (${syncPlan.pendingTotal})` : '↻ Sincronizar'}
               </button>
             </div>
+
+            {driveHintText && (
+              <small className={`drive-helper-text ${driveHintClass}`}>
+                {driveHintText}
+              </small>
+            )}
+
+            <div className="cloud-drive-links">
+              {driveStatus?.pickerConfigured && (
+                <button
+                  type="button"
+                  className="btn-outline sm"
+                  onClick={onPickDriveZip}
+                  disabled={cloudBusy || !isOnline}
+                >
+                  Traer .zip desde Drive
+                </button>
+              )}
+
+              {driveStatus?.linked && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost sm"
+                    onClick={onChangeDriveAccount}
+                    disabled={cloudBusy || !isOnline}
+                  >
+                    Cambiar cuenta de Drive
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost sm"
+                    onClick={onUnlinkDrive}
+                    disabled={cloudBusy}
+                  >
+                    Desvincular Drive
+                  </button>
+                </>
+              )}
+            </div>
+
+            <small className="muted">
+              Usá la misma cuenta de Google Drive en los 2 dispositivos para ver y bajar todos los .zip subidos desde la app.
+            </small>
 
             <label className="check-chip sync-toggle">
               <input
@@ -285,10 +326,65 @@ export function SyncView({
                 checked={Boolean(cloudMeta?.autoSync)}
                 onChange={(e) => onToggleAutoSync(e.target.checked)}
               />
-              Sincronizar metadatos automáticamente al abrir la app o volver internet (sin audios ni notas MIDI)
+              Subir al instante los cambios de datos (BPM, tono, notas) cuando la canción ya tiene su .zip en Drive
             </label>
           </div>
         )}
+      </div>
+
+      {/* 3) Respaldo manual .zip */}
+      <div className="panel">
+        <h2>Respaldo manual (.zip)</h2>
+        <p className="muted">
+          Útil para guardar una copia en la compu o pasar una canción sin internet por WhatsApp o pendrive.
+        </p>
+
+        <div className="backup-grid">
+          <div className="backup-card">
+            <strong>Exportar biblioteca completa</strong>
+            <small className="muted">
+              Empaqueta metadatos, notas MIDI, listas y todos los audios locales en un único archivo.
+            </small>
+            <button
+              className="btn-primary"
+              onClick={onExportAllZip}
+              disabled={cloudBusy || songs.length === 0}
+            >
+              Exportar todo (.zip)
+            </button>
+          </div>
+
+          <div className="backup-card">
+            <strong>Importar respaldo (.zip)</strong>
+            <div className="inline-input wrap">
+              <select
+                value={importMode}
+                onChange={(e) => setImportMode(e.target.value)}
+                aria-label="Modo de importación"
+              >
+                <option value="merge">Fusionar (conserva datos nuevos)</option>
+                <option value="replace">Reemplazar toda la biblioteca</option>
+              </select>
+              <button
+                className="btn-outline"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={cloudBusy}
+              >
+                Elegir archivo .zip
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".zip,application/zip"
+              hidden
+              onChange={(e) => {
+                handleFileSelected(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
       </div>
 
       <ConfirmModal

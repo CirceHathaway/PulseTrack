@@ -11,8 +11,14 @@ import {
   requestPersistentStorage,
   saveJSON,
 } from './utils/storage';
-import { exportLibraryZip, exportSingleSongZip, importBackupZip } from './utils/backupZip';
 import {
+  computeTracksSignature,
+  exportLibraryZip,
+  exportSingleSongZip,
+  importBackupZip,
+} from './utils/backupZip';
+import {
+  computeSyncPlan,
   deleteSetlistFromCloud,
   deleteSongFromCloud,
   loginWithEmail,
@@ -20,9 +26,20 @@ import {
   logoutCloud,
   registerWithEmail,
   subscribeAuth,
+  subscribeCloudState,
   syncAllWithCloud,
   uploadSongToCloud,
 } from './utils/cloudSync';
+import {
+  downloadZipFromDrive,
+  getDriveStatus,
+  hasValidDriveToken,
+  isPickerConfigured,
+  pickZipFromDrive,
+  preloadGoogleApis,
+  requestDriveToken,
+  unlinkDrive,
+} from './utils/googleDrive';
 import { formatBytes, makeId } from './utils/textUtils';
 import { SidebarNav } from './components/SidebarNav';
 import { SetlistModal } from './components/SetlistModal';
@@ -37,6 +54,28 @@ import { SetlistsView } from './views/SetlistsView';
 import { PlayerView } from './views/PlayerView';
 import { SyncView } from './views/SyncView';
 
+const EMPTY_SYNC_PLAN = {
+  songsToUploadZip: [],
+  songsToPushMeta: [],
+  songsToDownloadZip: [],
+  songsToPullMeta: [],
+  songsToDeleteLocally: [],
+  songsToPushDelete: [],
+  driveFilesToTrash: [],
+  songsMissingMediaEverywhere: [],
+  setlistsToPush: [],
+  setlistsToPull: [],
+  setlistsToDeleteLocally: [],
+  setlistsToPushDelete: [],
+  clickAction: null,
+  uploadCount: 0,
+  downloadCount: 0,
+  deleteCount: 0,
+  metaCount: 0,
+  pendingTotal: 0,
+  needsDriveAuth: false,
+};
+
 export default function App() {
   const [songs, setSongs] = useState(() => loadJSON(STORAGE_KEYS.SONGS, []));
   const [setlists, setSetlists] = useState(() => loadJSON(STORAGE_KEYS.SETLISTS, []));
@@ -44,6 +83,8 @@ export default function App() {
   const [cloudMeta, setCloudMeta] = useState(() => ({
     lastSyncAt: null,
     autoSync: true,
+    pendingDeletedSongIds: [],
+    pendingDeletedSetlistIds: [],
     ...loadJSON(STORAGE_KEYS.CLOUD, {}),
   }));
   const [session, setSession] = useState(() => {
@@ -66,6 +107,13 @@ export default function App() {
   const [cloudUser, setCloudUser] = useState(null);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudProgress, setCloudProgress] = useState({ label: '', percent: 0 });
+  const [cloudState, setCloudState] = useState({
+    rawSongs: [],
+    rawSetlists: [],
+    clickSettings: null,
+    loaded: false,
+  });
+  const [driveStatus, setDriveStatus] = useState(() => getDriveStatus());
   const [storageInfo, setStorageInfo] = useState({
     supported: false,
     persisted: false,
@@ -73,6 +121,7 @@ export default function App() {
     quota: 0,
     percent: 0,
   });
+  const [audioKeys, setAudioKeys] = useState([]);
   const [offlineStatusMap, setOfflineStatusMap] = useState({});
 
   const [setlistModalOpen, setSetlistModalOpen] = useState(false);
@@ -82,19 +131,22 @@ export default function App() {
   const [toast, setToast] = useState(null);
 
   const loadedSongKeyRef = useRef('');
-  const autoSyncRanRef = useRef(false);
   const songsRef = useRef(songs);
   const setlistsRef = useRef(setlists);
+  const cloudMetaRef = useRef(cloudMeta);
+  const activeSongIdRef = useRef(session.activeSongId);
   const backHandlerRef = useRef(null);
 
   const install = useInstallPrompt();
 
   useEffect(() => { songsRef.current = songs; }, [songs]);
   useEffect(() => { setlistsRef.current = setlists; }, [setlists]);
+  useEffect(() => { cloudMetaRef.current = cloudMeta; }, [cloudMeta]);
+  useEffect(() => { activeSongIdRef.current = session.activeSongId; }, [session.activeSongId]);
 
   const notify = useCallback((text, kind = 'info') => {
     setToast({ text, kind });
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), 3200);
   }, []);
 
   const handleInstallApp = async () => {
@@ -112,7 +164,9 @@ export default function App() {
   }, []);
 
   const refreshOfflineMap = useCallback(async (songList = songsRef.current) => {
-    const keys = new Set(await listAudioKeys());
+    const keysList = await listAudioKeys();
+    setAudioKeys(keysList);
+    const keys = new Set(keysList);
     const map = {};
     songList.forEach((song) => {
       let totalAudio = 0;
@@ -169,6 +223,41 @@ export default function App() {
     };
   }, []);
 
+  // Escucha en tiempo real del índice en Firestore (no descarga .zip) y precarga de Google Drive
+  useEffect(() => {
+    if (!cloudUser?.uid || !isFirebaseConfigured) {
+      setCloudState({ rawSongs: [], rawSetlists: [], clickSettings: null, loaded: false });
+      return undefined;
+    }
+    preloadGoogleApis();
+    const unsub = subscribeCloudState(cloudUser.uid, {
+      onUpdate: (data) => setCloudState(data),
+      onError: () => {},
+    });
+    return () => unsub?.();
+  }, [cloudUser?.uid]);
+
+  // Refresca el estado visual del token temporal de Drive (~1 h) sin abrir ventanas
+  useEffect(() => {
+    if (!cloudUser || !driveStatus.linked) return undefined;
+    const timer = setInterval(() => {
+      setDriveStatus((prev) => {
+        const next = getDriveStatus();
+        if (
+          prev.tokenActive === next.tokenActive &&
+          prev.email === next.email &&
+          prev.linked === next.linked &&
+          prev.configured === next.configured &&
+          prev.pickerConfigured === next.pickerConfigured
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [cloudUser, driveStatus.linked]);
+
   const offlineSummary = useMemo(() => {
     const readyCount = songs.filter((s) => offlineStatusMap[s.id]?.isFullyOffline).length;
     return {
@@ -176,6 +265,34 @@ export default function App() {
       pendingCount: Math.max(0, songs.length - readyCount),
     };
   }, [songs, offlineStatusMap]);
+
+  const syncPlan = useMemo(() => {
+    if (!cloudUser || !cloudState.loaded) return EMPTY_SYNC_PLAN;
+    const localClickSettings = loadJSON(STORAGE_KEYS.CLICK, { volume: 0.7, pan: 0 });
+    return computeSyncPlan({
+      localSongs: songs,
+      localSetlists: setlists,
+      localClickSettings,
+      remoteSongs: cloudState.rawSongs,
+      remoteSetlists: cloudState.rawSetlists,
+      remoteClick: cloudState.clickSettings,
+      pendingDeletedSongIds: cloudMeta.pendingDeletedSongIds || [],
+      pendingDeletedSetlistIds: cloudMeta.pendingDeletedSetlistIds || [],
+      audioKeys,
+    });
+  }, [
+    cloudUser,
+    cloudState,
+    songs,
+    setlists,
+    cloudMeta.pendingDeletedSongIds,
+    cloudMeta.pendingDeletedSetlistIds,
+    audioKeys,
+  ]);
+
+  const navCloudBadge = cloudUser && cloudState.loaded
+    ? syncPlan.pendingTotal
+    : offlineSummary.pendingCount;
 
   const persistPosition = useCallback((pos) => {
     setSession((prev) => ({ ...prev, playbackPosition: pos }));
@@ -191,7 +308,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Mantiene soporte para el botón/gesto Atrás del celular sin registrar gestos
+  // Soporte para botón/gesto Atrás del celular
   useEffect(() => {
     backHandlerRef.current = () => {
       if (backupNotice) return;
@@ -246,48 +363,271 @@ export default function App() {
     engine.loadSong(activeSong, session.playbackPosition || 0);
   }, [session.activeView, activeSong, session.playbackPosition, engine]);
 
-  const handleSyncNow = useCallback(async ({ silent = false } = {}) => {
-    if (!cloudUser || !isOnline || !isFirebaseConfigured) {
-      if (!silent) notify('Iniciá sesión y conectate a internet para sincronizar.', 'error');
-      return;
-    }
-    setCloudBusy(true);
-    setCloudProgress({ label: 'Iniciando sincronización...', percent: 5 });
+  const runSyncWithToken = useCallback(async (accessToken) => {
+    if (!cloudUser) return;
+    if (engine.isPlaying) engine.pause();
+
     try {
       const clickSettings = loadJSON(STORAGE_KEYS.CLICK, { volume: 0.7, pan: 0 });
       const res = await syncAllWithCloud({
         uid: cloudUser.uid,
+        accessToken,
         localSongs: songsRef.current,
         localSetlists: setlistsRef.current,
         clickSettings,
+        pendingDeletedSongIds: cloudMetaRef.current.pendingDeletedSongIds || [],
+        pendingDeletedSetlistIds: cloudMetaRef.current.pendingDeletedSetlistIds || [],
         onProgress: setCloudProgress,
       });
+
+      loadedSongKeyRef.current = '';
       setSongs(res.songs);
       setSetlists(res.setlists);
       if (res.clickSettings) saveJSON(STORAGE_KEYS.CLICK, res.clickSettings);
-      setCloudMeta((prev) => ({ ...prev, lastSyncAt: new Date().toISOString() }));
-      await refreshOfflineMap(res.songs);
-      if (res.errors.length) {
-        notify(`Sync parcial: ${res.errors[0]}`, 'error');
-      } else if (!silent) {
-        notify(`Metadatos sincronizados (↑ ${res.pushedSongs} subidas, ↓ ${res.pulledSongs} actualizadas).`);
+
+      const clearedSongs = new Set(res.clearedDeletedSongIds || []);
+      const clearedSetlists = new Set(res.clearedDeletedSetlistIds || []);
+      setCloudMeta((prev) => ({
+        ...prev,
+        lastSyncAt: res.authExpired ? prev.lastSyncAt : new Date().toISOString(),
+        pendingDeletedSongIds: (prev.pendingDeletedSongIds || []).filter((id) => !clearedSongs.has(id)),
+        pendingDeletedSetlistIds: (prev.pendingDeletedSetlistIds || []).filter((id) => !clearedSetlists.has(id)),
+      }));
+
+      if (activeSongIdRef.current && !res.songs.some((s) => s.id === activeSongIdRef.current)) {
+        engine.stop();
+        loadedSongKeyRef.current = '';
+        setSession((prev) => ({
+          ...prev,
+          activeSongId: null,
+          playbackPosition: 0,
+          activeView: prev.activeView === 'player' ? 'songs' : prev.activeView,
+        }));
       }
+
+      await refreshStorageInfo();
+      await refreshOfflineMap(res.songs);
+      setDriveStatus(getDriveStatus());
+
+      const metaChanged = res.metaPushed + res.metaPulled;
+      const deletedCount = res.deletedLocalSongs + res.deletedRemoteSongs;
+      const hasAnyChange =
+        res.downloadedSongs > 0 ||
+        res.uploadedSongs > 0 ||
+        metaChanged > 0 ||
+        deletedCount > 0 ||
+        res.trashedDriveFiles > 0;
+      const hasIssues =
+        res.authExpired ||
+        res.errors.length > 0 ||
+        (res.missingMediaWarnings || []).length > 0;
+
+      if (!hasAnyChange && !hasIssues) {
+        notify('Todo ya estaba sincronizado.');
+        return;
+      }
+
+      const stats = [
+        { label: 'Bajadas', value: String(res.downloadedSongs) },
+        { label: 'Subidas', value: String(res.uploadedSongs) },
+        { label: 'Datos', value: String(metaChanged) },
+      ];
+      if (deletedCount > 0) {
+        stats.push({ label: 'Borradas', value: String(deletedCount) });
+      }
+
+      setBackupNotice({
+        kind: 'sync',
+        variant: hasIssues ? 'warning' : 'success',
+        badge: res.authExpired
+          ? 'Sincronización pausada'
+          : hasIssues
+            ? 'Sincronización con avisos'
+            : 'Sincronización lista',
+        title: res.authExpired
+          ? 'El permiso de Drive venció'
+          : hasIssues
+            ? 'Sincronización completada con avisos'
+            : '¡Todo sincronizado!',
+        subtitle: res.authExpired
+          ? 'Se guardó el avance. Volvé a tocar Sincronizar para renovar tu cuenta de Google y terminar.'
+          : hasIssues
+            ? 'Revisá el detalle abajo antes de salir a ensayar o tocar.'
+            : 'Tu biblioteca y los archivos .zip quedaron actualizados y listos para usar offline.',
+        stats,
+        missingAudio: res.missingMediaWarnings || [],
+        note: res.errors.length > 0 ? res.errors.join(' · ') : '',
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
-      if (!silent) notify(err?.message || 'Error al sincronizar con Firestore.', 'error');
+      setDriveStatus(getDriveStatus());
+      notify(err?.message || 'Error al sincronizar con la nube.', 'error');
     } finally {
       setCloudBusy(false);
     }
-  }, [cloudUser, isOnline, notify, refreshOfflineMap]);
+  }, [cloudUser, engine, notify, refreshOfflineMap, refreshStorageInfo]);
 
-  useEffect(() => {
-    if (!cloudUser || !isOnline || !cloudMeta.autoSync || !isFirebaseConfigured) {
-      autoSyncRanRef.current = false;
+  // Botón único: vincula o renueva Google Drive directo dentro del clic si hace falta y luego sincroniza
+  const handleSyncNow = () => {
+    if (!cloudUser || !isOnline || !isFirebaseConfigured) {
+      notify('Iniciá sesión y conectate a internet para sincronizar.', 'error');
       return;
     }
-    if (autoSyncRanRef.current) return;
-    autoSyncRanRef.current = true;
-    handleSyncNow({ silent: true });
-  }, [cloudUser, isOnline, cloudMeta.autoSync, handleSyncNow]);
+    if (cloudBusy) return;
+
+    const currentDrive = getDriveStatus();
+    const shouldRequestDrive =
+      currentDrive.configured &&
+      (!currentDrive.linked || !cloudState.loaded || syncPlan.needsDriveAuth);
+
+    if (shouldRequestDrive && !currentDrive.tokenActive) {
+      setCloudBusy(true);
+      setCloudProgress({ label: 'Conectando con Google Drive...', percent: 5 });
+      requestDriveToken()
+        .then((token) => {
+          setDriveStatus(getDriveStatus());
+          return runSyncWithToken(token);
+        })
+        .catch((err) => {
+          setDriveStatus(getDriveStatus());
+          notify(err?.message || 'No se pudo vincular Google Drive.', 'error');
+          setCloudBusy(false);
+        });
+      return;
+    }
+
+    setCloudBusy(true);
+    setCloudProgress({ label: 'Iniciando sincronización...', percent: 5 });
+    const tokenPromise = currentDrive.tokenActive
+      ? requestDriveToken()
+      : Promise.resolve(null);
+
+    tokenPromise
+      .then((token) => runSyncWithToken(token))
+      .catch((err) => {
+        setDriveStatus(getDriveStatus());
+        notify(err?.message || 'Error al sincronizar con la nube.', 'error');
+        setCloudBusy(false);
+      });
+  };
+
+  const handleChangeDriveAccount = () => {
+    if (!isOnline) {
+      notify('Necesitás conexión a internet para cambiar la cuenta de Drive.', 'error');
+      return;
+    }
+    if (cloudBusy) return;
+    requestDriveToken({ selectAccount: true })
+      .then(() => {
+        const next = getDriveStatus();
+        setDriveStatus(next);
+        notify(`Google Drive vinculado a ${next.email || 'tu cuenta'}.`);
+      })
+      .catch((err) => {
+        setDriveStatus(getDriveStatus());
+        notify(err?.message || 'No se pudo cambiar la cuenta de Google Drive.', 'error');
+      });
+  };
+
+  const handleUnlinkDrive = () => {
+    unlinkDrive({ revoke: true });
+    setDriveStatus(getDriveStatus());
+    notify('Google Drive desvinculado de este dispositivo.');
+  };
+
+  const handlePickDriveZip = () => {
+    if (!isOnline) {
+      notify('Necesitás conexión a internet para abrir Google Drive.', 'error');
+      return;
+    }
+    if (cloudBusy) return;
+    if (!isPickerConfigured()) {
+      notify('Falta configurar VITE_GOOGLE_API_KEY para usar el selector de Drive.', 'error');
+      return;
+    }
+    if (engine.isPlaying) engine.pause();
+
+    setCloudBusy(true);
+    setCloudProgress({ label: 'Abriendo Google Drive...', percent: 5 });
+    requestDriveToken()
+      .then(async (accessToken) => {
+        setDriveStatus(getDriveStatus());
+        const picked = await pickZipFromDrive({ accessToken });
+        if (!picked) return;
+
+        setCloudProgress({ label: `Descargando "${picked.name}"...`, percent: 15 });
+        const blob = await downloadZipFromDrive({
+          accessToken,
+          fileId: picked.id,
+          onDownloadProgress: (p) => setCloudProgress({
+            label: `Descargando "${picked.name}"...`,
+            percent: 15 + Math.round(p * 45),
+          }),
+        });
+
+        const file = new File([blob], picked.name, { type: 'application/zip' });
+        const res = await importBackupZip({
+          file,
+          mode: 'merge',
+          currentSongs: songsRef.current,
+          currentSetlists: setlistsRef.current,
+          pickedDriveFile: picked,
+          onProgress: ({ label, percent }) => setCloudProgress({
+            label,
+            percent: 60 + Math.round(percent * 0.4),
+          }),
+        });
+
+        let finalSongs = res.songs;
+        if (res.scope === 'single' && cloudUser && isOnline && isFirebaseConfigured) {
+          const imported = finalSongs.find((s) => s.driveFileId === picked.id);
+          if (imported) {
+            try {
+              const up = await uploadSongToCloud(cloudUser.uid, imported);
+              finalSongs = finalSongs.map((s) => (s.id === up.song.id ? up.song : s));
+              setCloudMeta((prev) => ({
+                ...prev,
+                lastSyncAt: new Date().toISOString(),
+                pendingDeletedSongIds: (prev.pendingDeletedSongIds || []).filter((id) => id !== imported.id),
+              }));
+            } catch {
+              // Queda local pendiente para el próximo Sincronizar
+            }
+          }
+        }
+
+        loadedSongKeyRef.current = '';
+        setSongs(finalSongs);
+        setSetlists(res.setlists);
+        if (res.clickSettings) saveJSON(STORAGE_KEYS.CLICK, res.clickSettings);
+        await refreshStorageInfo();
+        await refreshOfflineMap(finalSongs);
+
+        setBackupNotice({
+          kind: 'import',
+          variant: 'success',
+          badge: 'Traído desde Drive',
+          title: '¡Archivo .zip importado desde Drive!',
+          subtitle:
+            res.scope === 'single'
+              ? 'La canción quedó lista offline y vinculada en la nube para el otro dispositivo.'
+              : 'Se importó el respaldo. Tocá Sincronizar si querés subir las canciones por separado a Drive.',
+          stats: [
+            { label: 'Nuevas', value: `+${res.addedSongs}` },
+            { label: 'Actualizadas', value: String(res.updatedSongs) },
+            { label: 'Audios', value: String(res.audioRestored) },
+          ],
+          timestamp: new Date().toISOString(),
+        });
+      })
+      .catch((err) => {
+        setDriveStatus(getDriveStatus());
+        notify(err?.message || 'Error al traer el .zip desde Google Drive.', 'error');
+      })
+      .finally(() => {
+        setCloudBusy(false);
+      });
+  };
 
   const handleExportAllZip = async () => {
     setCloudBusy(true);
@@ -380,7 +720,7 @@ export default function App() {
           { label: 'Actualizadas', value: String(res.updatedSongs) },
           { label: 'Audios', value: String(res.audioRestored) },
         ],
-        note: 'Los archivos pesados quedan guardados en IndexedDB y no consumen espacio en Firestore.',
+        note: 'Los archivos pesados quedan guardados en IndexedDB. Si tenés sesión iniciada, tocá Sincronizar para respaldarlos en Google Drive.',
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -397,18 +737,43 @@ export default function App() {
   };
 
   const handleSaveSong = (savedSong) => {
+    const existing = songsRef.current.find((s) => s.id === savedSong.id);
+    const nextSig = computeTracksSignature(savedSong.tracks);
+    const prevSig = existing?.tracksSignature || (existing ? computeTracksSignature(existing.tracks) : '');
+    const enrichedSong = {
+      ...savedSong,
+      deleted: false,
+      tracksSignature: nextSig,
+      driveFileId: existing?.driveFileId || undefined,
+      driveZipName: existing?.driveZipName || undefined,
+      driveUpdatedAt: existing?.driveUpdatedAt || undefined,
+      syncedAt: existing?.syncedAt || undefined,
+    };
+
     setSongs((prev) => {
-      const exists = prev.some((s) => s.id === savedSong.id);
-      return exists ? prev.map((s) => (s.id === savedSong.id ? savedSong : s)) : [...prev, savedSong];
+      const exists = prev.some((s) => s.id === enrichedSong.id);
+      return exists ? prev.map((s) => (s.id === enrichedSong.id ? enrichedSong : s)) : [...prev, enrichedSong];
     });
+    setCloudMeta((prev) => ({
+      ...prev,
+      pendingDeletedSongIds: (prev.pendingDeletedSongIds || []).filter((id) => id !== enrichedSong.id),
+    }));
     setDraft(DEFAULT_DRAFT);
     loadedSongKeyRef.current = '';
     notify('Canción guardada en este dispositivo.');
-    navigate('player', { activeSongId: savedSong.id, activeSetlistId: null, playbackPosition: 0 });
+    navigate('player', { activeSongId: enrichedSong.id, activeSetlistId: null, playbackPosition: 0 });
     refreshStorageInfo();
 
-    if (cloudUser && isOnline && cloudMeta.autoSync && isFirebaseConfigured) {
-      uploadSongToCloud(cloudUser.uid, savedSong)
+    // Solo sube metadatos al instante si la canción ya tiene su .zip en Drive y no cambiaron sus pistas
+    if (
+      cloudUser &&
+      isOnline &&
+      cloudMeta.autoSync &&
+      isFirebaseConfigured &&
+      enrichedSong.driveFileId &&
+      nextSig === prevSig
+    ) {
+      uploadSongToCloud(cloudUser.uid, enrichedSong)
         .then((res) => {
           setSongs((prev) => prev.map((s) => (s.id === res.song.id ? res.song : s)));
           setCloudMeta((prev) => ({ ...prev, lastSyncAt: new Date().toISOString() }));
@@ -438,19 +803,49 @@ export default function App() {
   }, []);
 
   const handleDeleteSong = async (songId) => {
-    const target = songs.find((s) => s.id === songId);
+    const target = songsRef.current.find((s) => s.id === songId);
     if (target) {
-      const blobKeys = (target.tracks || []).filter((t) => t.type === 'audio').map((t) => t.storageKey || t.id);
-      await deleteAudioBlobs(blobKeys);
-      if (cloudUser && isOnline && isFirebaseConfigured) {
-        deleteSongFromCloud(cloudUser.uid, songId).catch(() => {});
+      const remainingSongs = songsRef.current.filter((s) => s.id !== songId);
+      const stillUsedKeys = new Set();
+      remainingSongs.forEach((s) => {
+        (s.tracks || []).forEach((tr) => {
+          if (tr.type === 'audio') stillUsedKeys.add(tr.storageKey || tr.id);
+        });
+      });
+
+      const blobKeys = (target.tracks || [])
+        .filter((t) => t.type === 'audio')
+        .map((t) => t.storageKey || t.id)
+        .filter((k) => k && !stillUsedKeys.has(k));
+
+      if (blobKeys.length) await deleteAudioBlobs(blobKeys);
+
+      if (cloudUser && isFirebaseConfigured) {
+        if (isOnline) {
+          try {
+            const token = hasValidDriveToken() ? await requestDriveToken() : null;
+            await deleteSongFromCloud(cloudUser.uid, target, { accessToken: token });
+            setDriveStatus(getDriveStatus());
+          } catch {
+            setCloudMeta((prev) => ({
+              ...prev,
+              pendingDeletedSongIds: Array.from(new Set([...(prev.pendingDeletedSongIds || []), songId])),
+            }));
+          }
+        } else {
+          setCloudMeta((prev) => ({
+            ...prev,
+            pendingDeletedSongIds: Array.from(new Set([...(prev.pendingDeletedSongIds || []), songId])),
+          }));
+        }
       }
     }
+
     setSongs((prev) => prev.filter((s) => s.id !== songId));
     setSetlists((prev) =>
       prev.map((sl) => ({
         ...sl,
-        songIds: sl.songIds.filter((id) => id !== songId),
+        songIds: (sl.songIds || []).filter((id) => id !== songId),
         updatedAt: new Date().toISOString(),
       }))
     );
@@ -460,7 +855,11 @@ export default function App() {
       setSession((prev) => ({ ...prev, activeSongId: null, playbackPosition: 0, activeView: 'songs' }));
     }
     await refreshStorageInfo();
-    notify('Canción eliminada.');
+    notify(
+      cloudUser
+        ? 'Canción eliminada. El cambio espejo se reflejará al sincronizar.'
+        : 'Canción eliminada.'
+    );
   };
 
   const handleSaveSetlist = (payload) => {
@@ -469,6 +868,10 @@ export default function App() {
       const exists = prev.some((sl) => sl.id === record.id);
       return exists ? prev.map((sl) => (sl.id === record.id ? record : sl)) : [...prev, record];
     });
+    setCloudMeta((prev) => ({
+      ...prev,
+      pendingDeletedSetlistIds: (prev.pendingDeletedSetlistIds || []).filter((id) => id !== record.id),
+    }));
     setSetlistModalOpen(false);
     setEditingSetlist(null);
     notify('Lista guardada.');
@@ -477,8 +880,20 @@ export default function App() {
 
   const handleDeleteSetlist = (id) => {
     setSetlists((prev) => prev.filter((sl) => sl.id !== id));
-    if (cloudUser && isOnline && isFirebaseConfigured) {
-      deleteSetlistFromCloud(cloudUser.uid, id).catch(() => {});
+    if (cloudUser && isFirebaseConfigured) {
+      if (isOnline) {
+        deleteSetlistFromCloud(cloudUser.uid, id).catch(() => {
+          setCloudMeta((prev) => ({
+            ...prev,
+            pendingDeletedSetlistIds: Array.from(new Set([...(prev.pendingDeletedSetlistIds || []), id])),
+          }));
+        });
+      } else {
+        setCloudMeta((prev) => ({
+          ...prev,
+          pendingDeletedSetlistIds: Array.from(new Set([...(prev.pendingDeletedSetlistIds || []), id])),
+        }));
+      }
     }
   };
 
@@ -539,7 +954,7 @@ export default function App() {
         activeView={session.activeView}
         songCount={songs.length}
         setlistCount={setlists.length}
-        pendingOfflineCount={offlineSummary.pendingCount}
+        pendingOfflineCount={navCloudBadge}
         themeMode={session.themeMode}
         onToggleTheme={() =>
           setSession((prev) => ({
@@ -565,6 +980,7 @@ export default function App() {
             cloudUser={cloudUser}
             storagePersisted={storageInfo.persisted}
             offlineSummary={offlineSummary}
+            syncPendingCount={cloudUser && cloudState.loaded ? syncPlan.pendingTotal : 0}
             canShowInstall={install.canShowInstall}
             onInstallApp={handleInstallApp}
             onCreate={() => navigate('creator')}
@@ -627,13 +1043,19 @@ export default function App() {
             cloudBusy={cloudBusy}
             cloudProgress={cloudProgress}
             cloudMeta={cloudMeta}
+            cloudStateLoaded={cloudState.loaded}
+            syncPlan={syncPlan}
+            driveStatus={driveStatus}
             onRequestPersist={handleRequestPersist}
             onToggleAutoSync={(val) => setCloudMeta((prev) => ({ ...prev, autoSync: val }))}
             onSignInGoogle={() => wrapAuth(loginWithGoogle, 'Sesión iniciada con Google.')}
             onSignInEmail={(e, p) => wrapAuth(() => loginWithEmail(e, p), 'Sesión iniciada.')}
             onSignUpEmail={(e, p) => wrapAuth(() => registerWithEmail(e, p), 'Cuenta creada e iniciada.')}
             onSignOut={() => wrapAuth(logoutCloud, 'Sesión cerrada.')}
-            onSyncNow={() => handleSyncNow({ silent: false })}
+            onSyncNow={handleSyncNow}
+            onChangeDriveAccount={handleChangeDriveAccount}
+            onUnlinkDrive={handleUnlinkDrive}
+            onPickDriveZip={handlePickDriveZip}
             onExportAllZip={handleExportAllZip}
             onImportZip={handleImportZip}
           />
@@ -644,12 +1066,12 @@ export default function App() {
             {activeSongStatus && !activeSongStatus.isFullyOffline && (
               <div className="panel download-banner">
                 <div className="panel-head-row">
-                  <span>Faltan archivos locales de audio o MIDI para esta canción. Importá tu respaldo .zip.</span>
+                  <span>Faltan archivos locales de audio o MIDI para esta canción. Sincronizá desde Nube o importá tu .zip.</span>
                   <button
                     className="btn-outline sm"
                     onClick={() => { engine.pause(); navigate('sync'); }}
                   >
-                    Ir a Respaldo .zip
+                    Ir a Nube
                   </button>
                 </div>
               </div>

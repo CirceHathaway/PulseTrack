@@ -122,7 +122,9 @@ export function SongsListView({
                     <span className={`pill ${isOfflineReady ? 'ok-pill' : 'warn-pill'}`}>
                       {isOfflineReady ? 'Offline ✓' : 'Falta .zip'}
                     </span>
-                    {song.syncedAt && <span className="pill">☁ Datos</span>}
+                    {song.driveFileId
+                      ? <span className="pill">☁ Drive</span>
+                      : song.syncedAt && <span className="pill">☁ Datos</span>}
                   </div>
                   <small>
                     {song.artist || 'Sin artista'} · {song.musicalKey}
@@ -171,7 +173,11 @@ export function SongsListView({
         title="Eliminar canción"
         message={
           pendingDelete
-            ? `¿Seguro que querés eliminar "${pendingDelete.title}"? ${cloudUser && isOnline ? 'También se borrarán sus metadatos de la nube.' : 'Se borrará de este dispositivo.'}`
+            ? `¿Seguro que querés eliminar "${pendingDelete.title}"? ${
+                cloudUser
+                  ? 'Con el modo espejo también se quitará de la nube, de las listas y del otro dispositivo al sincronizar (el .zip va a la papelera de Drive por 30 días).'
+                  : 'Se borrará de este dispositivo.'
+              }`
             : ''
         }
         confirmLabel="Eliminar"

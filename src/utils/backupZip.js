@@ -56,6 +56,37 @@ function restoreMissingMidiNotes(targetTracks = [], sourceTracks = []) {
   return { tracks, restoredAny };
 }
 
+function cleanSongForManifest(song) {
+  return {
+    ...song,
+    tracks: (song.tracks || []).map((tr) => {
+      const copy = { ...tr };
+      delete copy.missing;
+      delete copy.audioPath;
+      delete copy.midiPath;
+      return copy;
+    }),
+  };
+}
+
+/**
+ * Firma determinística solo de la estructura física de audio/MIDI.
+ * No cambia si editás título, notas, BPM, volumen, pan, mute/solo u offsetMs.
+ */
+export function computeTracksSignature(tracks = []) {
+  return [...tracks]
+    .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')))
+    .map((tr) => {
+      const dur = Math.round((Number(tr.duration) || 0) * 10);
+      if (tr.type === 'audio') {
+        return `a:${tr.storageKey || tr.id}:${getSafeExt(tr)}:${dur}`;
+      }
+      const noteCount = tr.noteCount || tr.notes?.length || 0;
+      return `m:${tr.id}:${noteCount}:${dur}`;
+    })
+    .join('|');
+}
+
 export async function exportLibraryZip({ songs, setlists, clickSettings, onProgress }) {
   const zip = new JSZip();
   const audioFiles = {};
@@ -100,7 +131,7 @@ export async function exportLibraryZip({ songs, setlists, clickSettings, onProgr
     version: 1,
     scope: 'library',
     exportedAt: new Date().toISOString(),
-    songs: songs || [],
+    songs: (songs || []).map(cleanSongForManifest),
     setlists: setlists || [],
     clickSettings: clickSettings || { volume: 0.7, pan: 0 },
     audioFiles,
@@ -121,7 +152,7 @@ export async function exportLibraryZip({ songs, setlists, clickSettings, onProgr
   return { missingAudio, sizeBytes: zipBlob.size };
 }
 
-export async function exportSingleSongZip({ song, onProgress }) {
+export async function buildSingleSongZipBlob({ song, onProgress }) {
   const zip = new JSZip();
   const audioFiles = {};
   const missingAudio = [];
@@ -133,7 +164,7 @@ export async function exportSingleSongZip({ song, onProgress }) {
     const ext = getSafeExt(tr);
     onProgress?.({
       label: `Empaquetando ${tr.name} (${i + 1}/${audioTracks.length})`,
-      percent: Math.round((i / Math.max(1, audioTracks.length)) * 80),
+      percent: Math.round((i / Math.max(1, audioTracks.length)) * 70),
     });
 
     const blob = await getAudioBlob(key);
@@ -156,16 +187,86 @@ export async function exportSingleSongZip({ song, onProgress }) {
     version: 1,
     scope: 'single',
     exportedAt: new Date().toISOString(),
-    songs: [song],
+    songs: [cleanSongForManifest(song)],
     setlists: [],
     audioFiles,
   };
 
   zip.file('manifest.json', JSON.stringify(manifest), { compression: 'DEFLATE' });
-  const zipBlob = await zip.generateAsync({ type: 'blob' });
-  downloadBlob(`pulsetrack-${slugify(song.title)}.zip`, zipBlob);
 
-  return { missingAudio, sizeBytes: zipBlob.size };
+  const zipBlob = await zip.generateAsync(
+    { type: 'blob' },
+    (meta) => onProgress?.({
+      label: `Comprimiendo "${song.title}"...`,
+      percent: 70 + Math.round(meta.percent * 0.3),
+    })
+  );
+
+  return {
+    zipBlob,
+    missingAudio,
+    sizeBytes: zipBlob.size,
+    fileName: `pulsetrack-${slugify(song.title)}-${song.id}.zip`,
+  };
+}
+
+export async function exportSingleSongZip({ song, onProgress }) {
+  const { zipBlob, missingAudio, sizeBytes } = await buildSingleSongZipBlob({ song, onProgress });
+  downloadBlob(`pulsetrack-${slugify(song.title)}.zip`, zipBlob);
+  return { missingAudio, sizeBytes };
+}
+
+export async function importSingleSongZipBlob({ blob, remoteSong, localSong = null, onProgress }) {
+  onProgress?.({ label: `Leyendo "${remoteSong.title}"...`, percent: 15 });
+  const zip = await JSZip.loadAsync(blob);
+  const manifestFile = zip.file('manifest.json');
+  if (!manifestFile) {
+    throw new Error(`El archivo de "${remoteSong.title}" en Drive no tiene manifest.json.`);
+  }
+
+  const manifest = JSON.parse(await manifestFile.async('string'));
+  if (!Array.isArray(manifest.songs) || !manifest.songs.length) {
+    throw new Error(`El respaldo de "${remoteSong.title}" en Drive no contiene datos válidos.`);
+  }
+
+  const audioEntries = Object.entries(manifest.audioFiles || {});
+  let audioRestored = 0;
+  for (let i = 0; i < audioEntries.length; i++) {
+    const [storageKey, meta] = audioEntries[i];
+    const path = typeof meta === 'string' ? meta : meta?.path;
+    const entry = path ? zip.file(path) : null;
+    if (!entry) continue;
+
+    onProgress?.({
+      label: `Guardando audio ${i + 1}/${audioEntries.length}: ${remoteSong.title}`,
+      percent: 20 + Math.round((i / Math.max(1, audioEntries.length)) * 75),
+    });
+
+    const rawBlob = await entry.async('blob');
+    const mime = getMimeFromExt(meta?.ext, meta?.type || rawBlob.type);
+    const typedBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: mime });
+    await saveAudioBlob(storageKey, typedBlob);
+    audioRestored++;
+  }
+
+  const zipSong = manifest.songs.find((s) => s.id === remoteSong.id) || manifest.songs[0];
+  const baseTracks = remoteSong.tracks?.length ? remoteSong.tracks : (zipSong.tracks || []);
+  let { tracks } = restoreMissingMidiNotes(baseTracks, zipSong.tracks || []);
+  if (localSong?.tracks?.length) {
+    tracks = restoreMissingMidiNotes(tracks, localSong.tracks).tracks;
+  }
+
+  const mergedSong = {
+    ...zipSong,
+    ...remoteSong,
+    deleted: false,
+    tracks,
+    tracksSignature: remoteSong.tracksSignature || computeTracksSignature(tracks),
+    syncedAt: new Date().toISOString(),
+  };
+
+  onProgress?.({ label: `"${remoteSong.title}" lista offline`, percent: 100 });
+  return { song: mergedSong, audioRestored };
 }
 
 export async function importBackupZip({
@@ -173,6 +274,7 @@ export async function importBackupZip({
   mode = 'merge',
   currentSongs = [],
   currentSetlists = [],
+  pickedDriveFile = null,
   onProgress,
 }) {
   onProgress?.({ label: 'Leyendo archivo .zip...', percent: 10 });
@@ -211,7 +313,21 @@ export async function importBackupZip({
     audioRestored++;
   }
 
-  const incomingSongs = manifest.songs;
+  const attachDrive = pickedDriveFile && manifest.scope === 'single' && manifest.songs.length === 1;
+  const incomingSongs = manifest.songs.map((s) => {
+    if (!attachDrive) return s;
+    const nowIso = new Date().toISOString();
+    return {
+      ...s,
+      deleted: false,
+      driveFileId: pickedDriveFile.id,
+      driveZipName: pickedDriveFile.name,
+      driveUpdatedAt: pickedDriveFile.modifiedTime || nowIso,
+      tracksSignature: computeTracksSignature(s.tracks),
+      updatedAt: nowIso,
+    };
+  });
+
   const incomingSetlists = Array.isArray(manifest.setlists) ? manifest.setlists : [];
   let addedSongs = 0;
   let updatedSongs = 0;
@@ -229,7 +345,7 @@ export async function importBackupZip({
       if (!existing) {
         songMap.set(inc.id, inc);
         addedSongs++;
-      } else if (timestampOf(inc) >= timestampOf(existing)) {
+      } else if (attachDrive || timestampOf(inc) >= timestampOf(existing)) {
         const { tracks } = restoreMissingMidiNotes(inc.tracks, existing.tracks);
         songMap.set(inc.id, {
           ...inc,
@@ -238,7 +354,6 @@ export async function importBackupZip({
         });
         updatedSongs++;
       } else {
-        // Conserva metadatos más nuevos traídos de la nube y completa notas MIDI faltantes desde el .zip
         const { tracks, restoredAny } = restoreMissingMidiNotes(existing.tracks, inc.tracks);
         if (restoredAny) {
           songMap.set(inc.id, { ...existing, tracks });

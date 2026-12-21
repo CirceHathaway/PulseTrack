@@ -10,6 +10,7 @@ export function LobbyView({
   cloudUser,
   storagePersisted,
   offlineSummary,
+  syncPendingCount = 0,
   canShowInstall,
   onInstallApp,
   onCreate,
@@ -81,11 +82,11 @@ export function LobbyView({
       <div className="hero-panel">
         <canvas ref={canvasRef} className="hero-wave-canvas" aria-hidden="true" />
         <div className="hero-content">
-          <span className="hero-kicker">MULTITRACK · METADATOS EN NUBE + .ZIP</span>
+          <span className="hero-kicker">MULTITRACK · GOOGLE DRIVE + FIRESTORE</span>
           <h1>PulseTrack Studio</h1>
           <p>
             Reproducí stems de audio y pistas MIDI sincronizadas desde tu dispositivo, mantené los datos y
-            listas sincronizados en Firestore y mové los audios con respaldos `.zip`.
+            listas en Firestore y sincronizá tus audios como archivos .zip en Google Drive.
           </p>
 
           <div className="hero-actions">
@@ -114,11 +115,15 @@ export function LobbyView({
           <span className={`pill ${cloudUser ? 'midi' : ''}`}>
             {cloudUser ? `Nube: ${cloudUser.email}` : 'Sin sesión en la nube'}
           </span>
-          {offlineSummary?.pendingCount > 0 && (
+          {cloudUser && syncPendingCount > 0 ? (
+            <span className="pill warn-pill">
+              {syncPendingCount} {syncPendingCount === 1 ? 'cambio por sincronizar' : 'cambios por sincronizar'}
+            </span>
+          ) : offlineSummary?.pendingCount > 0 ? (
             <span className="pill warn-pill">
               {offlineSummary.pendingCount} sin .zip local
             </span>
-          )}
+          ) : null}
         </div>
         <button className="btn-ghost sm" onClick={onOpenSync}>Gestionar →</button>
       </div>
