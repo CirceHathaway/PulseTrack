@@ -91,7 +91,7 @@ export function useMultitrackEngine({ onPositionPersist } = {}) {
   const [clickPan, setClickPan] = useState(
     typeof savedClick?.pan === 'number' ? savedClick.pan : 0
   );
-  const [countInEnabled, setCountInEnabled] = useState(false);
+  const [countInEnabled, setCountInEnabled] = useState(true);
 
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopA, setLoopA] = useState(0);

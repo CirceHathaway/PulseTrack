@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { MIX_PRESETS, TIME_SIGNATURES, getTransposedKey } from '../constants/studioConstants';
 import { formatTime } from '../utils/textUtils';
 import { WaveformCanvas } from '../components/WaveformCanvas';
-import { TrackStrip } from '../components/TrackStrip';
+import {
+  OffsetSliderRow,
+  PanSliderRow,
+  TrackStrip,
+  VolumeSliderRow,
+} from '../components/TrackStrip';
 
 export function PlayerView({
   song,
@@ -18,7 +23,15 @@ export function PlayerView({
 }) {
   const [presetMsg, setPresetMsg] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [extrasExpanded, setExtrasExpanded] = useState(false);
+  const [presetsExpanded, setPresetsExpanded] = useState(false);
   const [clickExpanded, setClickExpanded] = useState(false);
+  const [collapsedTracks, setCollapsedTracks] = useState({});
+
+  // Al cambiar de canción se resetea el estado contraído de las pistas
+  useEffect(() => {
+    setCollapsedTracks({});
+  }, [song?.id]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -52,6 +65,29 @@ export function PlayerView({
 
   const anySolo = useMemo(() => engine.tracks.some((t) => t.solo), [engine.tracks]);
   const realKey = getTransposedKey(song?.musicalKey, engine.transpose);
+
+  const collapsedCount = useMemo(
+    () => engine.tracks.reduce((acc, t) => acc + (collapsedTracks[t.id] ? 1 : 0), 0),
+    [engine.tracks, collapsedTracks]
+  );
+
+  const allTracksCollapsed = engine.tracks.length > 0 && collapsedCount === engine.tracks.length;
+
+  const toggleTrackCollapse = (trackId) => {
+    setCollapsedTracks((prev) => ({ ...prev, [trackId]: !prev[trackId] }));
+  };
+
+  const handleToggleAllTracks = () => {
+    if (allTracksCollapsed) {
+      setCollapsedTracks({});
+    } else {
+      const next = {};
+      engine.tracks.forEach((t) => {
+        next[t.id] = true;
+      });
+      setCollapsedTracks(next);
+    }
+  };
 
   const halfBarMs = useMemo(() => {
     const [numStr, denStr] = String(engine.timeSignature || '4/4').split('/');
@@ -132,7 +168,7 @@ export function PlayerView({
   const isTransportActive = engine.isPlaying || engine.isCountingIn;
 
   const renderBeatLeds = (extraClass = '') => (
-    <div
+    <span
       className={`beat-leds ${extraClass}`.trim()}
       aria-label={`Pulso actual ${activeBeat} de ${engine.beatsPerBar}`}
     >
@@ -148,7 +184,7 @@ export function PlayerView({
           </span>
         );
       })}
-    </div>
+    </span>
   );
 
   const extraControlsMarkup = (
@@ -168,18 +204,19 @@ export function PlayerView({
       <div className="ctrl-card ctrl-pitch">
         <span>Tono MIDI: <strong>{engine.transpose > 0 ? `+${engine.transpose}` : engine.transpose} st</strong></span>
         <div className="inline-input">
-          <button className="btn-ghost sm" onClick={() => engine.setTranspose((v) => Math.max(-12, v - 1))}>-1</button>
-          <button className="btn-ghost sm" onClick={() => engine.setTranspose(0)}>0</button>
-          <button className="btn-ghost sm" onClick={() => engine.setTranspose((v) => Math.min(12, v + 1))}>+1</button>
+          <button type="button" className="btn-ghost sm" onClick={() => engine.setTranspose((v) => Math.max(-12, v - 1))}>-1</button>
+          <button type="button" className="btn-ghost sm" onClick={() => engine.setTranspose(0)}>0</button>
+          <button type="button" className="btn-ghost sm" onClick={() => engine.setTranspose((v) => Math.min(12, v + 1))}>+1</button>
         </div>
       </div>
 
       <div className="ctrl-card ctrl-loop">
         <span>Loop A–B ({formatTime(engine.loopA)} – {formatTime(engine.loopB)})</span>
         <div className="inline-input">
-          <button className="btn-ghost sm" onClick={() => engine.setLoopA(engine.currentTime)}>A</button>
-          <button className="btn-ghost sm" onClick={() => engine.setLoopB(engine.currentTime)}>B</button>
+          <button type="button" className="btn-ghost sm" onClick={() => engine.setLoopA(engine.currentTime)}>A</button>
+          <button type="button" className="btn-ghost sm" onClick={() => engine.setLoopB(engine.currentTime)}>B</button>
           <button
+            type="button"
             className={`btn-outline sm ${engine.loopEnabled ? 'active-chip' : ''}`}
             onClick={() => engine.setLoopEnabled((v) => !v)}
           >
@@ -192,6 +229,7 @@ export function PlayerView({
         <span>Auto-conteo al inicio</span>
         <div className="inline-input wrap">
           <button
+            type="button"
             className={`btn-outline sm ${engine.countInEnabled ? 'active-chip' : ''}`}
             onClick={() => engine.setCountInEnabled((v) => !v)}
           >
@@ -206,18 +244,19 @@ export function PlayerView({
     <section className="view-stack">
       <div className="player-header panel">
         <div className="player-header-actions">
-          <button className="btn-ghost sm" onClick={onBack}>← Volver</button>
+          <button type="button" className="btn-ghost sm" onClick={onBack}>← Volver</button>
           <div className="song-row-actions">
             <button
+              type="button"
               className={`btn-outline sm ${engine.wakeLockActive ? 'active-chip' : ''}`}
               onClick={engine.toggleWakeLock}
             >
               {engine.wakeLockActive ? 'Pantalla fija' : 'Mantener pantalla'}
             </button>
-            <button className="btn-outline sm" onClick={onToggleMixerLayout}>
+            <button type="button" className="btn-outline sm" onClick={onToggleMixerLayout}>
               {mixerLayout === 'horizontal' ? 'Consola' : 'Filas'}
             </button>
-            <button className="btn-outline sm" onClick={() => onEditSong(song.id)}>Editar</button>
+            <button type="button" className="btn-outline sm" onClick={() => onEditSong(song.id)}>Editar</button>
             <button
               type="button"
               className="btn-outline sm mobile-settings-btn"
@@ -256,10 +295,10 @@ export function PlayerView({
           <div className="setlist-bar">
             <span>Lista: <strong>{activeSetlist.name}</strong> ({currentIdx + 1}/{setlistSongs.length})</span>
             <div className="song-row-actions">
-              <button className="btn-ghost sm" disabled={!prevSong} onClick={() => onSelectSong(prevSong.id)}>
+              <button type="button" className="btn-ghost sm" disabled={!prevSong} onClick={() => onSelectSong(prevSong.id)}>
                 ← Anterior
               </button>
-              <button className="btn-ghost sm" disabled={!nextSong} onClick={() => onSelectSong(nextSong.id)}>
+              <button type="button" className="btn-ghost sm" disabled={!nextSong} onClick={() => onSelectSong(nextSong.id)}>
                 Siguiente →
               </button>
             </div>
@@ -321,7 +360,7 @@ export function PlayerView({
 
         <div className="transport-main-row">
           <div className="transport-btns">
-            <button className="btn-ghost" onClick={() => engine.seek(0)} aria-label="Ir al inicio">
+            <button type="button" className="btn-ghost" onClick={() => engine.seek(0)} aria-label="Ir al inicio">
               <span className="icon-desktop-only">⏮</span>
               <span className="icon-mobile-only">
                 <svg className="transport-svg-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -331,7 +370,7 @@ export function PlayerView({
               </span>
             </button>
 
-            <button className={`btn-play-main ${engine.isPlaying ? 'playing' : ''}`} onClick={engine.togglePlay}>
+            <button type="button" className={`btn-play-main ${engine.isPlaying ? 'playing' : ''}`} onClick={engine.togglePlay}>
               <span className="icon-desktop-only">
                 {isTransportActive ? '⏸ Pausa' : '▶ Play'}
               </span>
@@ -350,7 +389,7 @@ export function PlayerView({
               </span>
             </button>
 
-            <button className="btn-ghost" onClick={engine.stop} aria-label="Detener">
+            <button type="button" className="btn-ghost" onClick={engine.stop} aria-label="Detener">
               <span className="icon-desktop-only">⏹</span>
               <span className="icon-mobile-only">
                 <svg className="transport-svg-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -360,6 +399,7 @@ export function PlayerView({
             </button>
 
             <button
+              type="button"
               className="btn-outline"
               onClick={() => engine.startWithOptionalCountIn(engine.currentTime, true)}
               title="Reproducir con 1 compás de conteo exacto"
@@ -369,40 +409,144 @@ export function PlayerView({
           </div>
 
           <div className="vu-meter-box">
-            <small>Master Pistas {Math.round(engine.masterVolume * 100)}%</small>
+            <small>Master Pistas</small>
             <div className="vu-track">
               <div className="vu-fill" style={{ width: `${Math.round(engine.vuLevel * 100)}%` }} />
             </div>
-            <input
-              type="range"
-              min={0}
+            <VolumeSliderRow
+              value={engine.masterVolume}
+              defaultValue={1}
               max={1.5}
               step={0.01}
-              value={engine.masterVolume}
-              onDoubleClick={() => engine.setMasterVolume(1)}
-              onChange={(e) => engine.setMasterVolume(Number(e.target.value))}
+              ariaLabel="Volumen Master de pistas"
+              onChange={(val) => engine.setMasterVolume(val)}
             />
           </div>
         </div>
 
-        <div className="transport-extra-grid hide-on-mobile">
-          {extraControlsMarkup}
+        <div className={`transport-extras-collapsible hide-on-mobile ${extrasExpanded ? '' : 'is-collapsed'}`}>
+          <div className="transport-extras-head">
+            <button
+              type="button"
+              className="collapse-head-trigger"
+              aria-expanded={extrasExpanded}
+              onClick={() => setExtrasExpanded((v) => !v)}
+            >
+              <span className="extras-title-label">Ajustes de reproducción</span>
+              <span className="extras-summary-pills">
+                <span className="extras-pill is-speed">{engine.playbackRate.toFixed(2)}x</span>
+                <span className={`extras-pill is-pitch ${engine.transpose !== 0 ? 'is-on' : ''}`}>
+                  {engine.transpose > 0 ? `+${engine.transpose}` : engine.transpose} st
+                </span>
+                <span className={`extras-pill is-loop ${engine.loopEnabled ? 'is-on' : ''}`}>
+                  Loop {engine.loopEnabled ? 'ON' : 'OFF'}
+                </span>
+                <span className={`extras-pill is-countin ${engine.countInEnabled ? 'is-on' : ''}`}>
+                  Conteo {engine.countInEnabled ? 'ON' : 'OFF'}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="section-collapse-btn is-cyan"
+              aria-expanded={extrasExpanded}
+              aria-label={extrasExpanded ? 'Contraer ajustes de reproducción' : 'Expandir ajustes de reproducción'}
+              onClick={() => setExtrasExpanded((v) => !v)}
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="transport-extras-body">
+            <div className="transport-extra-grid">
+              {extraControlsMarkup}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className={`panel preset-strip ${presetsExpanded ? '' : 'is-collapsed'}`}>
+        <div className="preset-strip-head">
+          <button
+            type="button"
+            className="collapse-head-trigger preset-head-trigger"
+            aria-expanded={presetsExpanded}
+            onClick={() => setPresetsExpanded((v) => !v)}
+          >
+            <span className="track-badge preset-badge">MIX</span>
+            <strong>Presets</strong>
+            {presetMsg && <small className="preset-applied-pill">Aplicado: {presetMsg}</small>}
+          </button>
+
+          <button
+            type="button"
+            className="section-collapse-btn is-violet"
+            aria-expanded={presetsExpanded}
+            aria-label={presetsExpanded ? 'Contraer presets' : 'Expandir presets'}
+            onClick={() => setPresetsExpanded((v) => !v)}
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="preset-strip-body">
+          {MIX_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="btn-outline sm"
+              onClick={() => runPreset(p.id, p.label)}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
       </div>
 
       <div className={`panel click-channel ${clickExpanded ? '' : 'is-collapsed'}`}>
         <div className="click-channel-head">
-          <div className="track-meta">
+          <button
+            type="button"
+            className="collapse-head-trigger click-meta-trigger"
+            aria-expanded={clickExpanded}
+            onClick={() => setClickExpanded((v) => !v)}
+          >
             <span className="track-badge" style={{ borderColor: '#f59e0b', color: '#f59e0b' }}>CLICK</span>
-            <div style={{ minWidth: 0 }}>
+            <span className="click-meta-text">
               <strong>Metrónomo ({engine.bpm} BPM · {engine.timeSignature})</strong>
               <span className="independent-badge">Independiente del Master · Sincronizado al tiempo del tema</span>
               {renderBeatLeds('collapsed-beat-leds')}
-            </div>
-          </div>
+            </span>
+          </button>
 
           <div className="click-head-right">
             <button
+              type="button"
               className={`btn-outline sm ${engine.clickEnabled ? 'active-click' : ''}`}
               onClick={() => engine.setClickEnabled((v) => !v)}
             >
@@ -412,6 +556,7 @@ export function PlayerView({
             <button
               type="button"
               className="click-collapse-btn"
+              aria-expanded={clickExpanded}
               aria-label={clickExpanded ? 'Contraer metrónomo' : 'Expandir metrónomo'}
               onClick={() => setClickExpanded((v) => !v)}
             >
@@ -437,7 +582,7 @@ export function PlayerView({
 
           <div className="click-sync-row">
             <div className="inline-input">
-              <button className="btn-ghost sm" onClick={() => handleBpmChange(engine.bpm - 1)}>-</button>
+              <button type="button" className="btn-ghost sm" onClick={() => handleBpmChange(engine.bpm - 1)}>-</button>
               <input
                 type="number"
                 className="bpm-mini-input"
@@ -447,7 +592,7 @@ export function PlayerView({
                 onChange={(e) => handleBpmChange(e.target.value)}
                 aria-label="BPM del metrónomo"
               />
-              <button className="btn-ghost sm" onClick={() => handleBpmChange(engine.bpm + 1)}>+</button>
+              <button type="button" className="btn-ghost sm" onClick={() => handleBpmChange(engine.bpm + 1)}>+</button>
             </div>
 
             <select
@@ -460,6 +605,7 @@ export function PlayerView({
             </select>
 
             <button
+              type="button"
               className="btn-outline sm align-btn"
               onClick={handleAlignDownbeat}
               title="Convierte el instante actual de la pista en el Tiempo 1 del compás"
@@ -469,64 +615,70 @@ export function PlayerView({
           </div>
 
           <div className="click-sliders-3">
-            <label className="slider-box">
-              <span>Vol. Metrónomo {Math.round(engine.clickVolume * 100)}%</span>
-              <input
-                type="range"
-                className="click-range"
-                min={0}
-                max={1.5}
-                step={0.01}
-                value={engine.clickVolume}
-                onDoubleClick={() => engine.setClickVolume(0.7)}
-                onChange={(e) => engine.setClickVolume(Number(e.target.value))}
-              />
-            </label>
+            <VolumeSliderRow
+              value={engine.clickVolume}
+              defaultValue={0.7}
+              max={1.5}
+              step={0.01}
+              ariaLabel="Volumen del metrónomo"
+              onChange={(val) => engine.setClickVolume(val)}
+            />
 
-            <label className="slider-box">
-              <span>
-                Pan {engine.clickPan === 0 ? 'C' : engine.clickPan < 0 ? `L${Math.round(-engine.clickPan * 100)}` : `R${Math.round(engine.clickPan * 100)}`}
-              </span>
-              <input
-                type="range"
-                className="click-range"
-                min={-1}
-                max={1}
-                step={0.05}
-                value={engine.clickPan}
-                onDoubleClick={() => engine.setClickPan(0)}
-                onChange={(e) => engine.setClickPan(Number(e.target.value))}
-              />
-            </label>
+            <PanSliderRow
+              value={engine.clickPan}
+              defaultValue={0}
+              step={0.05}
+              ariaLabel="Paneo del metrónomo"
+              onChange={(val) => engine.setClickPan(val)}
+            />
 
-            <label className="slider-box">
-              <span>
-                Alinear {engine.clickOffsetMs > 0 ? `+${engine.clickOffsetMs}` : engine.clickOffsetMs} ms
-              </span>
-              <input
-                type="range"
-                className="click-range"
-                min={-halfBarMs}
-                max={halfBarMs}
-                step={5}
-                value={Math.max(-halfBarMs, Math.min(halfBarMs, engine.clickOffsetMs))}
-                onDoubleClick={() => handleOffsetChange(0)}
-                onChange={(e) => handleOffsetChange(Number(e.target.value))}
-              />
-            </label>
+            <OffsetSliderRow
+              label="ALIN."
+              value={engine.clickOffsetMs}
+              defaultValue={0}
+              min={-halfBarMs}
+              max={halfBarMs}
+              step={5}
+              ariaLabel="Alineación del metrónomo"
+              onChange={handleOffsetChange}
+            />
           </div>
         </div>
       </div>
 
-      <div className="panel preset-strip">
-        <span className="muted">Presets:</span>
-        {MIX_PRESETS.map((p) => (
-          <button key={p.id} className="btn-outline sm" onClick={() => runPreset(p.id, p.label)}>
-            {p.label}
+      {engine.tracks.length > 0 && (
+        <div className="mixer-toolbar">
+          <div className="mixer-toolbar-info">
+            <strong>Pistas ({engine.tracks.length})</strong>
+            {collapsedCount > 0 && !allTracksCollapsed && (
+              <span className="muted">{collapsedCount} contraídas</span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="mixer-collapse-all-btn"
+            onClick={handleToggleAllTracks}
+            aria-label={allTracksCollapsed ? 'Expandir todas las pistas' : 'Contraer todas las pistas'}
+            title={allTracksCollapsed ? 'Expandir todas las pistas' : 'Contraer todas las pistas'}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {allTracksCollapsed ? (
+                <>
+                  <path d="m7 9 5-5 5 5" />
+                  <path d="m7 15 5 5 5-5" />
+                </>
+              ) : (
+                <>
+                  <path d="m7 4 5 5 5-5" />
+                  <path d="m7 20 5-5 5 5" />
+                </>
+              )}
+            </svg>
+            <span>{allTracksCollapsed ? 'Expandir todas' : 'Contraer todas'}</span>
           </button>
-        ))}
-        {presetMsg && <small className="cyan-text">Aplicado: {presetMsg}</small>}
-      </div>
+        </div>
+      )}
 
       <div className={`mixer-container ${mixerLayout === 'vertical' ? 'vertical-grid' : 'horizontal-stack'}`}>
         {engine.tracks.map((tr) => (
@@ -535,6 +687,8 @@ export function PlayerView({
             track={tr}
             anySolo={anySolo}
             vertical={mixerLayout === 'vertical'}
+            collapsed={Boolean(collapsedTracks[tr.id])}
+            onToggleCollapse={toggleTrackCollapse}
             onUpdate={engine.updateTrack}
           />
         ))}
